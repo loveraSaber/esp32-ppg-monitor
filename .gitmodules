@@ -1,0 +1,3 @@
+[submodule "models/deepbeat"]
+	path = models/deepbeat
+	url = https://github.com/AshleyLab/deepbeat.git

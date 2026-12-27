@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>PPG 监测 · 串口模式</title>
+  <style>
+    :root{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;color:#e8f2ff;background:#0a1220}*{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at 85% 0,#193356,transparent 38%),#0a1220;min-height:100vh}.wrap{max-width:1050px;margin:auto;padding:32px 22px 60px}header{display:flex;justify-content:space-between;align-items:center;gap:20px;margin-bottom:28px}h1{margin:7px 0;font-size:clamp(28px,4vw,40px)}p{color:#a5b8d0;margin:0}.tag{color:#69e6ce;letter-spacing:.15em;font-size:12px;font-weight:700}button{background:#70ead2;color:#09232a;border:0;border-radius:12px;padding:13px 20px;font-weight:700;font-size:15px;cursor:pointer}button:disabled{opacity:.55;cursor:default}.grid{display:grid;grid-template-columns:1fr 1fr;gap:18px}.card{background:#142238;border:1px solid #2a405e;border-radius:20px;padding:25px}.label{color:#a8bed5}.metric{font-size:clamp(55px,8vw,80px);font-weight:750;letter-spacing:-.06em}.metric small{font-size:19px;color:#9eb4cc;letter-spacing:0;margin-left:7px}.cyan{color:#70ead2}.coral{color:#ff91a3}.chart{grid-column:span 2}.charthead{display:flex;justify-content:space-between;color:#9db2ca}.legend .ir{color:#ff91a3}.legend .red{color:#70ead2}canvas{width:100%;height:250px;display:block;margin-top:14px}.status{margin-top:18px;padding:15px 18px;border:1px solid #354b68;border-radius:14px;color:#b4c7da}.note{margin-top:16px;color:#829bb7;font-size:12px}@media(max-width:650px){header{align-items:flex-start;flex-direction:column}.grid{grid-template-columns:1fr}.chart{grid-column:span 1}}
+    .model{grid-column:span 2}.modelResult{font-size:28px;font-weight:700;margin:12px 0}.model button{margin-top:18px}.progress{height:9px;background:#283c57;border-radius:10px;overflow:hidden;margin-top:18px}.progress>div{height:100%;width:0;background:#70ead2;transition:width .2s}.adcValues{display:flex;flex-wrap:wrap;gap:24px;margin-top:12px}.adcValues strong{display:block;font-size:clamp(23px,4vw,34px);font-variant-numeric:tabular-nums}.trend canvas{height:190px}.chartNote{color:#829bb7;font-size:12px;margin-top:8px}@media(max-width:650px){.model{grid-column:span 1}}
+  </style>
+</head>
+<body><main class="wrap">
+  <header><div><div class="tag">ESP32-C3 · MAX30102 · USB 串口</div><h1>脉搏与血氧监测</h1><p>连接设备后，将手指轻放在传感器上并保持静止。</p></div><div><button id="connect">连接串口</button> <button id="disconnect" disabled>断开串口</button></div></header>
+  <section class="grid">
+    <article class="card"><div class="label">血氧饱和度 SpO₂</div><div class="metric cyan"><span id="spo2">--</span><small>%</small></div><div class="label" id="spo2Hint">等待有效读数</div></article>
+    <article class="card"><div class="label">心率 Heart rate</div><div class="metric coral"><span id="heartRate">--</span><small>BPM</small></div><div class="label" id="heartHint">等待有效读数</div></article>
+    <article class="card chart"><div class="charthead"><span>MAX30102 原始 ADC 输出</span><span>每个新串口样本更新</span></div><div class="adcValues"><div><div class="label">红外 IR · ADC counts</div><strong class="coral" id="irAdc">--</strong></div><div><div class="label">红光 RED · ADC counts</div><strong class="cyan" id="redAdc">--</strong></div></div><div class="chartNote">原始光强读数；并非血氧或心率。下方原始波形使用共同纵轴。</div></article>
+    <article class="card chart"><div class="charthead"><span>PPG 原始波形 · 最近约 8 秒</span><span class="legend"><span class="ir">●</span> 红外 IR　<span class="red">●</span> 红光 RED</span></div><canvas id="wave"></canvas></article>
+    <article class="card trend"><div class="charthead"><span>血氧估算趋势 · 最近 60 秒</span><span>%</span></div><canvas id="spo2Trend"></canvas><div class="chartNote">仅绘制有效估算值；断线表示该时段无有效读数。</div></article>
+    <article class="card trend"><div class="charthead"><span>心率估算趋势 · 最近 60 秒</span><span>BPM</span></div><canvas id="heartTrend"></canvas><div class="chartNote">板端算法输出的心率变化，不是 ECG 或逐搏心率波形。</div></article>
+    <article class="card chart"><div class="charthead"><span>样本连续性 · 本次串口连接</span><span id="continuityState">等待数据</span></div><div class="label" id="continuityDetails">接收样本、编号跳号、时间间隔和传感器 FIFO 状态将在这里显示。</div><div class="chartNote">时间戳是板端读取并发送时记录的时间；它不能单独证明传感器每次转换的精确时刻。</div></article>
+    <article class="card model"><div class="label">DeepBeat · 30 秒 PPG 房颤筛查实验</div><div class="modelResult" id="modelResult">等待采集</div><div class="label" id="modelHint">手指稳定放置后自动采集；信号不合格时不会给出判断。</div><div class="label" id="modelDetails"></div><div class="progress"><div id="progressFill"></div></div><button id="remeasure" disabled>重新测量</button> <button id="downloadPpg" disabled>下载本次 PPG</button></article>
+  </section>
+  <div class="status" id="status">请先关闭 PlatformIO 串口监视器，再点击“连接串口”并选择 COM 端口。</div>
+  <div class="note">DeepBeat 结果仅供研究演示，不能诊断或排除房颤；疑似结果需用心电图确认。原始波形仅发送到本机 127.0.0.1 的模型服务，不上传云端。</div>
+</main>
+<script>
+const $=id=>document.getElementById(id),canvas=$('wave'),ctx=canvas.getContext('2d');
+let port=null,reader=null,active=false,irPoints=[],redPoints=[],lastId=-1;
+function draw(){const w=canvas.clientWidth,h=canvas.clientHeight,dpr=devicePixelRatio||1;canvas.width=w*dpr;canvas.height=h*dpr;ctx.scale(dpr,dpr);ctx.clearRect(0,0,w,h);ctx.strokeStyle='#2a4261';ctx.lineWidth=1;for(let i=1;i<5;i++){let y=i*h/5;ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(w,y);ctx.stroke()}if(irPoints.length<2)return;const all=irPoints.concat(redPoints),lo=Math.min(...all),hi=Math.max(...all),span=Math.max(hi-lo,100);for(const [data,color] of [[irPoints,'#ff91a3'],[redPoints,'#70ead2']]){ctx.strokeStyle=color;ctx.lineWidth=1.8;ctx.beginPath();data.forEach((v,i)=>{const x=i*w/199,y=h*.9-(v-lo)/span*h*.78;i?ctx.lineTo(x,y):ctx.moveTo(x,y)});ctx.stroke()}}
+const spo2Canvas=$('spo2Trend'),heartCanvas=$('heartTrend');
+let trendPoints=[],lastTrendDraw=0;
+function drawTrend(target,key,color){
+  const w=target.clientWidth,h=target.clientHeight,dpr=devicePixelRatio||1;
+  target.width=w*dpr;target.height=h*dpr;
+  const c=target.getContext('2d');c.scale(dpr,dpr);c.clearRect(0,0,w,h);
+  const left=43,right=w-10,top=12,bottom=h-26;
+  if(right<=left||bottom<=top)return;
+  const values=trendPoints.map(p=>p[key]).filter(Number.isFinite);
+  const min=values.length?Math.min(...values):key==='spo2'?90:60;
+  const max=values.length?Math.max(...values):key==='spo2'?100:100;
+  const pad=Math.max(key==='spo2'?2:5,(max-min)*.2);
+  const lo=Math.floor(min-pad),hi=Math.ceil(max+pad),span=Math.max(hi-lo,1);
+  c.font='11px system-ui';c.fillStyle='#9db2ca';c.strokeStyle='#2a4261';c.lineWidth=1;
+  for(let i=0;i<3;i++){
+    const y=top+(bottom-top)*i/2;
+    c.beginPath();c.moveTo(left,y);c.lineTo(right,y);c.stroke();
+    c.fillText(String(Math.round(hi-span*i/2)),3,y+4);
+  }
+  c.fillText('−60 s',left,bottom+18);c.fillText('现在',right-25,bottom+18);
+  if(!trendPoints.length)return;
+  const end=trendPoints[trendPoints.length-1].t,start=end-60000;
+  c.strokeStyle=color;c.lineWidth=2;c.beginPath();let drawing=false;
+  for(const point of trendPoints){
+    const v=point[key];
+    if(!Number.isFinite(v)){drawing=false;continue}
+    const x=left+Math.max(0,(point.t-start)/60000)*(right-left);
+    const y=bottom-(v-lo)/span*(bottom-top);
+    if(drawing)c.lineTo(x,y);else c.moveTo(x,y);
+    drawing=true;
+  }
+  c.stroke();
+}
+function drawTrends(){drawTrend(spo2Canvas,'spo2','#70ead2');drawTrend(heartCanvas,'heart','#ff91a3')}
+function resetCharts(){irPoints=[];redPoints=[];trendPoints=[];lastId=-1;lastTrendDraw=0;$('irAdc').textContent='--';$('redAdc').textContent='--';draw();drawTrends()}
+let continuityLast=null;
+let continuityStats={received:0,serialMissing:0,timeGaps:0,largestGap:0,issues:0,lastIssue:''};
+let lastPacketWallAt=0;
+function resetContinuity(){
+  continuityLast=null;
+  continuityStats={received:0,serialMissing:0,timeGaps:0,largestGap:0,issues:0,lastIssue:''};
+  lastPacketWallAt=0;
+  $('continuityState').textContent='等待数据';
+  $('continuityDetails').textContent='接收样本、编号跳号、时间间隔和传感器 FIFO 状态将在这里显示。';
+}
+function checkContinuity(d){
+  if(!d.sensor_ok||!Number.isSafeInteger(d.sample_id)||d.sample_id<=0||!Number.isFinite(d.uptime_ms))return null;
+  const prior=continuityLast;
+  if(prior&&d.sample_id===prior.sample_id)return '重复的样本编号';
+  const issues=[];
+  if(prior){
+    if(d.sample_id<prior.sample_id){
+      issues.push('板端样本编号重置');
+      continuityLast=null;
+    }else{
+      const missing=d.sample_id-prior.sample_id-1;
+      if(missing>0){continuityStats.serialMissing+=missing;issues.push(`串口缺少 ${missing} 个样本`)}
+      const gap=d.uptime_ms-prior.uptime_ms;
+      if(gap>continuityStats.largestGap)continuityStats.largestGap=gap;
+      // uptime_ms is recorded while processing/sending, not at the ADC.
+      // A burst can have a large gap followed by near-zero gaps without loss.
+      if(gap<0||gap>120)++continuityStats.timeGaps;
+      if(d.continuity_protocol>=2&&prior.continuity_protocol>=2){
+        if(Number.isSafeInteger(d.software_overrun_total)&&Number.isSafeInteger(prior.software_overrun_total)&&d.software_overrun_total>prior.software_overrun_total)
+          issues.push(`库内样本覆盖 +${d.software_overrun_total-prior.software_overrun_total}`);
+      }
+    }
+  }
+  continuityLast={sample_id:d.sample_id,uptime_ms:d.uptime_ms,continuity_protocol:d.continuity_protocol,software_overrun_total:d.software_overrun_total};
+  lastPacketWallAt=Date.now();
+  ++continuityStats.received;
+  const softwareKnown=d.continuity_protocol>=2&&Number.isSafeInteger(d.software_overrun_total);
+  if(issues.length){++continuityStats.issues;continuityStats.lastIssue=issues.join('；')}
+  $('continuityState').textContent=continuityStats.issues?`发现 ${continuityStats.issues} 次异常`:softwareKnown?'串口连续 · 芯片 FIFO 未验证':'旧固件：芯片 FIFO 未验证';
+  $('continuityDetails').textContent=`已接收 ${continuityStats.received} · 串口缺失 ${continuityStats.serialMissing} · 时间异常 ${continuityStats.timeGaps} · 最大间隔 ${continuityStats.largestGap} ms · 芯片 FIFO 未验证 · 库内覆盖 ${softwareKnown?d.software_overrun_total:'未知'}${continuityStats.lastIssue?' · 最近异常：'+continuityStats.lastIssue:''}`;
+  return issues.length?issues.join('；'):null;
+}
+function show(d){
+  if(!d||typeof d.sensor_ok!=='boolean')return;
+  const continuityIssue=checkContinuity(d);
+  if(continuityIssue==='重复的样本编号')return;
+  if(typeof collectForModel==='function')collectForModel(d,continuityIssue);
+  $('status').textContent=!d.sensor_ok?(d.i2c_0x57?'0x57 有响应，但 MAX30102 型号检查失败。请核对模块型号和供电。':'I²C 未找到 0x57（总设备数 '+(d.i2c_count??'?')+'）。请检查供电、GND、SDA/SCL 与 GPIO4/5。'):!d.finger?'已连接；请将手指放在传感器上。':!d.spo2_valid||!d.heart_rate_valid?'正在采集，请保持手指稳定数秒。':'读数已更新 · 运行 '+Math.floor(d.uptime_ms/1000)+' 秒';
+  const spo2Valid=d.sensor_ok&&d.finger&&d.spo2_valid&&Number.isFinite(d.spo2);
+  const heartValid=d.sensor_ok&&d.finger&&d.heart_rate_valid&&Number.isFinite(d.heart_rate);
+  $('spo2').textContent=spo2Valid?d.spo2:'--';$('heartRate').textContent=heartValid?d.heart_rate:'--';
+  $('spo2Hint').textContent=spo2Valid?'最近一次有效估算':'等待有效读数';
+  $('heartHint').textContent=heartValid?'最近一次有效估算':'等待有效读数';
+  if(!d.sensor_ok||!Number.isFinite(d.sample_id)||!Number.isFinite(d.uptime_ms)||d.sample_id===lastId)return;
+  if(d.sample_id<lastId)resetCharts();
+  lastId=d.sample_id;
+  const ir=Number.isFinite(d.ir)?d.ir:null,red=Number.isFinite(d.red)?d.red:null;
+  $('irAdc').textContent=ir===null?'--':ir.toLocaleString('en-US');
+  $('redAdc').textContent=red===null?'--':red.toLocaleString('en-US');
+  if(ir!==null&&red!==null){irPoints.push(ir);redPoints.push(red);if(irPoints.length>200){irPoints.shift();redPoints.shift()}draw()}
+  trendPoints.push({t:d.uptime_ms,spo2:spo2Valid?d.spo2:null,heart:heartValid?d.heart_rate:null});
+  while(trendPoints.length&&d.uptime_ms-trendPoints[0].t>60000)trendPoints.shift();
+  if(d.uptime_ms-lastTrendDraw>=160){lastTrendDraw=d.uptime_ms;drawTrends()}
+}
+async function connect(){if(!('serial'in navigator)){$('status').textContent='当前浏览器不支持 Web Serial。请使用最新版 Chrome 或 Edge，并通过 localhost 打开网页。';return}try{port=await navigator.serial.requestPort();await port.open({baudRate:115200});resetCharts();resetContinuity();active=true;$('connect').disabled=true;$('disconnect').disabled=false;$('connect').textContent='已连接';$('status').textContent='串口已连接，等待传感器数据…';const decoder=new TextDecoder();reader=port.readable.getReader();let buffer='';while(active){const {value,done}=await reader.read();if(done)break;buffer+=decoder.decode(value,{stream:true});let pos;while((pos=buffer.indexOf('\n'))!==-1){const line=buffer.slice(0,pos).trim();buffer=buffer.slice(pos+1);if(line.startsWith('{')){try{show(JSON.parse(line))}catch{}}}if(buffer.length>4096)buffer=''}}catch(e){$('status').textContent=e.name==='NotFoundError'?'未选择串口。':'连接失败：'+e.message+'。请关闭 PlatformIO 串口监视器后重试。'}finally{active=false;if(!modelDone&&!modelBusy)resetModelCollection('串口已断开，请重新连接后采集。');if(reader){reader.releaseLock();reader=null}if(port){try{await port.close()}catch{}port=null}$('connect').disabled=false;$('disconnect').disabled=true;$('connect').textContent='重新连接'}}
+$('connect').addEventListener('click',connect);window.addEventListener('resize',()=>{draw();drawTrends()});resetCharts();resetContinuity();
+$('disconnect').addEventListener('click',async()=>{active=false;$('disconnect').disabled=true;try{if(reader)await reader.cancel()}catch{}});
+// Process each serial reading after the dashboard has updated.
+let modelSamples = [];
+let lastModelId = null;
+let modelBusy = false;
+let modelDone = false;
+let lastAnalyzedSamples = [];
+
+function setModelState(result, hint, progress = 0) {
+  $('modelResult').textContent = result;
+  $('modelHint').textContent = hint;
+  $('progressFill').style.width = `${Math.min(100, Math.max(0, progress))}%`;
+}
+
+function resetModelCollection(reason) {
+  modelSamples = [];
+  lastModelId = null;
+  if (!modelBusy) setModelState('等待采集', reason, 0);
+}
+
+async function analyzeWindow(samples) {
+  modelBusy = true;
+  modelDone = true;
+  lastAnalyzedSamples = samples;
+  $('downloadPpg').disabled = false;
+  setModelState('模型分析中…', '正在本机运行 DeepBeat。', 100);
+  try {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 30000);
+    let response, body;
+    try { response = await fetch('/api/analyze', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ samples }),
+      cache: 'no-store',
+      signal: controller.signal,
+    }); body = await response.text(); } finally { clearTimeout(timeout); }
+    let data;
+    try { data = JSON.parse(body); }
+    catch { throw new Error(`模型服务返回了非 JSON 内容（HTTP ${response.status}）`); }
+    if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+    if (typeof data.result !== 'string') throw new Error('模型结果格式不正确');
+    const score = data.af_model_score == null ? '' : ` · 房颤模型分数 ${data.af_model_score.toFixed(3)}`;
+    const continuityNote=' · 芯片 FIFO 连续性未验证';
+    setModelState(data.result, `信号质量：${data.quality_label}${score}${continuityNote}。结果仅供实验参考。`, 100);
+    if (Array.isArray(data.quality_scores)) {
+      const [poor, acceptable, good] = data.quality_scores;
+      $('modelDetails').textContent = `质量分数：较差 ${poor} / 一般 ${acceptable} / 良好 ${good} · 采样 ${data.sampling_hz} Hz · IR 起伏 ${data.ir_range}`;
+    }
+  } catch (error) {
+    console.error('DeepBeat analysis failed:', error);
+    setModelState('无法判断', `${error.name === 'AbortError' ? '模型请求超时' : error.message}。可点击“重新测量”再试。`, 0);
+    $('modelDetails').textContent = '';
+  } finally {
+    if ($('modelResult').textContent === '模型分析中…') {
+      setModelState('无法判断', '模型已返回，但页面未能显示结果；请刷新页面重试。', 0);
+    }
+    modelBusy = false;
+    modelSamples = [];
+    lastModelId = null;
+    $('remeasure').disabled = false;
+  }
+}
+
+function collectForModel(d, continuityIssue = null) {
+  if (modelBusy || modelDone) return;
+  if (continuityIssue) {
+    resetModelCollection(`样本不连续：${continuityIssue}。正在重新采集。`);
+    return;
+  }
+  if (!d.sensor_ok || !d.finger || !Number.isFinite(d.ir) || !Number.isFinite(d.uptime_ms)) {
+    resetModelCollection('等待传感器和手指信号。');
+    return;
+  }
+  if (d.ir >= 262143) {
+    resetModelCollection('红外信号触顶；请轻放手指，避免压得过紧。');
+    return;
+  }
+  if (lastModelId !== null && d.sample_id !== lastModelId + 1) {
+    resetModelCollection('串口样本中断，正在重新采集。');
+    return;
+  }
+  lastModelId = d.sample_id;
+  const softwareVerified=d.continuity_protocol>=2&&Number.isSafeInteger(d.software_overrun_total);
+  modelSamples.push({ uptime_ms: d.uptime_ms, ir: d.ir, sample_id: d.sample_id,
+    software_overrun_total: softwareVerified?d.software_overrun_total:undefined });
+  if (modelSamples.length < 751) {
+    const elapsedSeconds=Math.floor((modelSamples.length-1)/25);
+    setModelState('采集中', `请保持手指稳定：${elapsedSeconds} / 30 秒`, (modelSamples.length-1)/7.5);
+    return;
+  }
+  const windowSamples = modelSamples.slice(-626);
+  analyzeWindow(windowSamples);
+}
+
+$('remeasure').addEventListener('click', () => {
+  modelDone = false;
+  modelSamples = [];
+  lastModelId = null;
+  $('remeasure').disabled = true;
+  $('downloadPpg').disabled = true;
+  lastAnalyzedSamples = [];
+  $('modelDetails').textContent = '';
+  setModelState('等待采集', '请将手指稳定放在传感器上，重新采集 30 秒。', 0);
+});
+$('downloadPpg').addEventListener('click', () => {
+  if (!lastAnalyzedSamples.length) return;
+  const csv = 'uptime_ms,ir,sample_id,software_overrun_total\n' + lastAnalyzedSamples.map(row => `${row.uptime_ms},${row.ir},${row.sample_id??''},${row.software_overrun_total??''}`).join('\n');
+  const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'ppg-25s.csv';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+});
+setModelState('等待串口数据', '模型脚本已加载；连接串口后开始采集。', 0);
+
+</script></body></html>
+
+

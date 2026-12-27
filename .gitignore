@@ -1,0 +1,8 @@
+.pio/
+include/config.h
+__pycache__/
+.vscode/
+*.pyc
+.env
+ppg_analysis.png
+

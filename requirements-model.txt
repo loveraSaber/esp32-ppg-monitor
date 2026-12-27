@@ -1,0 +1,6 @@
+fastapi>=0.115,<1
+uvicorn>=0.30,<1
+numpy>=1.26,<3
+scipy>=1.11,<2
+tensorflow>=2.16,<2.20
+protobuf>=3.20.3,<6
